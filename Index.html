@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Internet Remote Dice</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        :root { --bg-green: #113821; --panel-purple: #3c096c; --pure-purple: #7b2cbf; --dice-white: #ffffff; --dot-black: #000; }
+        body { margin: 0; background: #000; display: flex; justify-content: center; font-family: sans-serif; overflow: hidden; touch-action: none; }
+        .container { width: 100vw; height: 100vh; max-width: 450px; background: radial-gradient(circle at center, #1a5a35 0%, var(--bg-green) 100%); position: relative; display: flex; flex-direction: column; }
+        
+        /* Connection UI */
+        #setup { position: absolute; top: 10px; left: 10px; z-index: 100; background: rgba(0,0,0,0.8); color: white; padding: 10px; border-radius: 8px; font-size: 12px; }
+        input { width: 80px; background: #333; border: 1px solid #555; color: white; }
+
+        .dice-cup { position: absolute; top: 45%; left: 50%; width: 220px; height: 280px; background: var(--pure-purple); border-radius: 40px 40px 130px 130px; transform: translate(-50%, -50%); z-index: 25; box-shadow: 0 40px 0px rgba(0,0,0,0.4); transition: transform 0.6s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s; pointer-events: none; }
+        .shaking { animation: heavyRumble 0.1s infinite; }
+        @keyframes heavyRumble { 0%, 100% { transform: translate(-50%, -50%); } 50% { transform: translate(-51%, -49%) rotate(-2deg); } }
+        .cup-lifted { transform: translate(-50%, -230%) rotate(15deg); opacity: 0; }
+
+        .dice-area { flex: 1; display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; padding: 60px 40px; align-content: center; justify-items: center; }
+        .dice-wrapper { position: relative; width: 90px; height: 90px; opacity: 0; transform: translateY(20px); transition: 0.4s; z-index: 30; }
+        .dice-wrapper.reveal { opacity: 1; transform: translateY(0); }
+        .dice-wrapper.hidden { opacity: 0; transform: scale(0.2); pointer-events: none; }
+
+        .dice { width: 85px; height: 85px; background: var(--dice-white); border-radius: 14px; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); padding: 10px; box-sizing: border-box; box-shadow: 0 10px 0px rgba(0,0,0,0.3); }
+        .dot { width: 16px; height: 16px; background: var(--dot-black); border-radius: 50%; align-self: center; justify-self: center; }
+        .dot-center { grid-column: 2; grid-row: 2; } .dot-tl { grid-column: 1; grid-row: 1; } .dot-tr { grid-column: 3; grid-row: 1; } .dot-ml { grid-column: 1; grid-row: 2; } .dot-mr { grid-column: 3; grid-row: 2; } .dot-bl { grid-column: 1; grid-row: 3; } .dot-br { grid-column: 3; grid-row: 3; }
+
+        .footer { background: var(--panel-purple); padding: 30px; z-index: 40; border-radius: 40px 40px 0 0; }
+        .btn-roll { background: #fff; color: var(--panel-purple); border: none; padding: 20px; border-radius: 50px; font-weight: 900; width: 100%; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="setup">
+        ID: <span id="my-id">...</span><br>
+        <input type="text" id="peer-id" placeholder="Remote ID">
+        <button onclick="connectToPeer()">Connect</button>
+    </div>
+    <div id="interaction" style="position:absolute; inset:0; bottom:120px; z-index:20;" onclick="sendAction('reveal')"></div>
+    <div id="cup" class="dice-cup"></div>
+    <div class="dice-area" id="diceContainer"></div>
+    <div class="footer">
+        <button class="btn-roll" onclick="sendAction('roll')">SHAKE & ROLL</button>
+    </div>
+</div>
+
+<script>
+    const peer = new Peer();
+    let conn;
+    let currentState = 'idle';
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    // Peer Connection Logic
+    peer.on('open', id => document.getElementById('my-id').innerText = id);
+    peer.on('connection', c => { conn = c; setupReceiver(); });
+
+    function connectToPeer() {
+        const id = document.getElementById('peer-id').value;
+        conn = peer.connect(id);
+        setupReceiver();
+    }
+
+    function setupReceiver() {
+        conn.on('data', data => handleAction(data.action, data.index, data.values));
+        document.getElementById('setup').style.display = 'none';
+    }
+
+    function sendAction(action, index = null) {
+        let values = action === 'roll' ? Array.from({length: 6}, () => Math.floor(Math.random()*6)+1) : null;
+        const payload = { action, index, values };
+        if (conn) conn.send(payload);
+        handleAction(action, index, values);
+    }
+
+    // Reuse your high-quality sound and dice logic
+    function playSnd(t) {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const g = audioCtx.createGain(); const o = audioCtx.createOscillator();
+        o.type = t === 'rumble' ? 'triangle' : (t === 'clack' ? 'square' : 'sine');
+        o.frequency.setValueAtTime(t === 'rumble' ? 60 : (t === 'clack' ? 900 : 140), audioCtx.currentTime);
+        g.gain.setValueAtTime(0.3, audioCtx.currentTime); g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+        o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.2);
+    }
+
+    const dotMap = { 1:['dot-center'], 2:['dot-tl','dot-br'], 3:['dot-tl','dot-center','dot-br'], 4:['dot-tl','dot-tr','dot-bl','dot-br'], 5:['dot-tl','dot-tr','dot-center','dot-bl','dot-br'], 6:['dot-tl','dot-tr','dot-ml','dot-mr','dot-bl','dot-br'] };
+
+    function handleAction(action, index, values) {
+        const cup = document.getElementById('cup');
+        if (action === 'roll') {
+            currentState = 'shaking';
+            document.getElementById('diceContainer').innerHTML = Array(6).fill('<div class="dice-wrapper"><div class="dice"></div></div>').join('');
+            document.querySelectorAll('.dice-wrapper').forEach((w, i) => w.onclick = (e) => { e.stopPropagation(); if(currentState==='revealed') sendAction('hide', i); });
+            cup.classList.replace('cup-lifted', 'shaking') || cup.classList.add('shaking');
+            let c = 0; const t = setInterval(() => {
+                playSnd('rumble');
+                if (c++ > 10) { clearInterval(t); cup.classList.remove('shaking'); updateDice(values); playSnd('impact'); currentState = 'rolled'; }
+            }, 100);
+        }
+        if (action === 'reveal' && currentState === 'rolled') {
+            currentState = 'revealed'; playSnd('impact'); cup.classList.add('cup-lifted');
+            document.querySelectorAll('.dice-wrapper').forEach(w => w.classList.add('reveal'));
+        }
+        if (action === 'hide') {
+            const d = document.querySelectorAll('.dice-wrapper')[index];
+            if (d) { d.classList.add('hidden'); playSnd('clack'); }
+        }
+    }
+
+    function updateDice(vals) {
+        const dice = document.querySelectorAll('.dice');
+        vals.forEach((v, i) => {
+            dice[i].innerHTML = dotMap[v].map(cls => `<div class="dot ${cls}"></div>`).join('');
+        });
+    }
+</script>
+</body>
+</html>
